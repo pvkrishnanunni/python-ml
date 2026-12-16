@@ -1,0 +1,165 @@
+%%writefile solution.py
+# ==============================================================================
+# STANDALONE ASSIGNMENT SOLUTION: PART A (ML CLAIM PREDICTOR) & PART B (RAG PIPELINE)
+# ==============================================================================
+
+import os
+import sys
+import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
+import seaborn as sns
+from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import StandardScaler
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import accuracy_score, classification_report, confusion_matrix, roc_curve, roc_auc_score
+
+# LangChain & FAISS imports
+from langchain_community.document_loaders import PyPDFLoader
+from langchain_community.embeddings import HuggingFaceEmbeddings
+from langchain_community.vectorstores import FAISS
+from langchain_text_splitters import RecursiveCharacterTextSplitter
+from langchain_core.documents import Document
+from google import genai
+
+# ==============================================================================
+# PART A: INSURANCE CLAIM CLASSIFIER & EVALUATION
+# ==============================================================================
+
+def run_part_a_ml_pipeline():
+    print("\n--- RUNNING PART A: ML CLAIM PREDICTOR ---")
+    
+    # 1. Resolve Dataset File Path
+    csv_path = '/content/insurance2 (1).csv'
+    if not os.path.exists(csv_path):
+        csv_path = 'insurance2 (1).csv'
+        
+    if not os.path.exists(csv_path):
+        raise FileNotFoundError(f"Could not find the dataset at {csv_path}. Please make sure it is uploaded.")
+
+    # 2. Load and Profile Data
+    df = pd.read_csv(csv_path)
+    print(f"Loaded dataset with {df.shape[0]} rows and {df.shape[1]} columns.")
+    print(f"Columns found: {list(df.columns)}")
+    print("\nMissing values per column:\n", df.isnull().sum())
+
+    # 3. Preprocessing (Train-Test Split & Scaling to prevent Leakage)
+    X = df.drop(columns=['insuranceclaim'])
+    y = df['insuranceclaim']
+    X = pd.get_dummies(X, columns=['region'], drop_first=True)
+
+    X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, random_state=42, stratify=y)
+
+    scaler = StandardScaler()
+    X_train_scaled = scaler.fit_transform(X_train)
+    X_test_scaled = scaler.transform(X_test)
+    print("Data preprocessed and scaled cleanly.")
+
+    # 4. Model Training & Basic Evaluation
+    log_reg = LogisticRegression(random_state=42)
+    log_reg.fit(X_train_scaled, y_train)
+    y_pred = log_reg.predict(X_test_scaled)
+
+    print(f"\nLogistic Regression Accuracy: {accuracy_score(y_test, y_pred):.4f}")
+    print("\nClassification Report:\n", classification_report(y_test, y_pred))
+
+    # 5. ROC Curve Evaluation
+    y_prob = log_reg.predict_proba(X_test_scaled)[:, 1]
+    auc_score = roc_auc_score(y_test, y_prob)
+    print(f"ROC AUC Score: {auc_score:.4f}")
+    
+    return df, log_reg, scaler
+
+# ==============================================================================
+# PART B: LANGCHAIN + FAISS RAG ASSISTANT WITH STRICT SYSTEM PROMPT
+# ==============================================================================
+
+def build_and_query_rag_pipeline(api_key, query):
+    print("\n--- RUNNING PART B: RAG PILOT ASSISTANT ---")
+    
+    pdf_path = "/content/M&A_Due_Diligence_Playbook.pdf"
+    
+    # 1. Document Loading and Fallback Simulation
+    if os.path.exists(pdf_path):
+        loader = PyPDFLoader(pdf_path)
+        documents = loader.load()
+        print(f"Loaded PDF with {len(documents)} pages.")
+    else:
+        print("Playbook PDF not found locally, falling back to structured synthetic documents.")
+        synthetic_text = """
+        M&A Playbook & Transaction Lifecycle
+        NDA and Confidentiality: Protects target company details. Signed before data sharing.
+        Due Diligence Phase: Focuses on regulatory issues, tax exposures, and risk checklists.
+        Valuation Methodologies: Includes DCF and Enterprise Multiples (EV/EBITDA).
+        Representations & Warranties (R&W): Statement of facts by the seller with capped indemnity limits.
+        """
+        documents = [Document(page_content=synthetic_text, metadata={"source": "synthetic"})]
+
+    # 2. Text Chunking
+    splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=100)
+    chunks = splitter.split_documents(documents)
+    print(f"Split document into {len(chunks)} chunks.")
+
+    # 3. Vector Embeddings with FAISS
+    embeddings_model = HuggingFaceEmbeddings(model_name="sentence-transformers/all-MiniLM-L6-v2")
+    vector_store = FAISS.from_documents(chunks, embeddings_model)
+    print("FAISS vector store initialized and populated successfully.")
+
+    # 4. Retrieve Context
+    retrieved_docs = vector_store.similarity_search_with_score(query, k=3)
+    context = "\n\n---\n\n".join([doc.page_content for doc, _ in retrieved_docs])
+
+    # 5. Strict System Prompt (Task 5 Guidelines)
+    system_prompt = """
+    You are an expert M&A Advisor assistant. Answer the user's question accurately using ONLY the provided context.
+    Follow these strict guidelines:
+    - Rely ONLY on the clear facts directly mentioned in the context. Do not use outside knowledge or make assumptions.
+    - Avoid hallucinating or expanding on details not present in the text.
+    - If the answer cannot be found in the provided M&A Playbook, state clearly that the "information is not available in the document" rather than generating an answer from general knowledge.
+    - Keep your answer concise, precise, but complete.
+    """
+
+    prompt = f"""{system_prompt}
+
+    CONTEXT:
+    {context}
+
+    QUESTION:
+    {query}
+
+    ANSWER:
+    """
+
+    # 6. Execute live API generation if API key is provided
+    if api_key:
+        print("Contacting Gemini API for grounded generation...")
+        client = genai.Client(api_key=api_key)
+        try:
+            response = client.models.generate_content(
+                model='gemini-3.5-flash-lite',
+                contents=prompt,
+            )
+            print("\n===================== GENERATED ANSWER =====================")
+            print(response.text)
+            print("===========================================================")
+        except Exception as e:
+            print(f"API Generation Error: {e}")
+    else:
+        print("[No API Key Provided] Configured Prompt generated successfully for offline verification:")
+        print(prompt[:400] + "...\n")
+
+# ==============================================================================
+# MAIN ENTRY POINT
+# ==============================================================================
+if __name__ == '__main__':
+    # Part A Verification
+    try:
+        df, model, scaler = run_part_a_ml_pipeline()
+    except Exception as e:
+        print(f"Part A ML execution error/warning: {e}")
+
+    # Part B Verification (Retrieval and strict LLM prompting)
+    # Attempt to retrieve API key securely from the environment
+    api_key_env = os.environ.get('GOOGLE_API_KEY')
+    test_question = "What are the key checklists and clauses involved in valuation and risk monitoring?"
+    build_and_query_rag_pipeline(api_key_env, test_question)
