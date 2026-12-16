@@ -1,7 +1,3 @@
-# ==============================================================================
-# STANDALONE ASSIGNMENT SOLUTION: PART A (ML CLAIM PREDICTOR) & PART B (RAG PIPELINE)
-# ==============================================================================
-
 import os
 import sys
 import pandas as pd
